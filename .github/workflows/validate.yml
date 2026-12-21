@@ -1,0 +1,35 @@
+name: Validate
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  schedule:
+    # Weekly, to notice archives that disappeared.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the package files
+        run: util/validate --offline
+
+      # Every downloadUrl and [versions] URL must download. This depends on
+      # the network, so on pull requests from forks a failure is only
+      # reported, not fatal; it is checked again after merging.
+      - name: Check that the archives download
+        continue-on-error: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: util/validate
+
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          shellcheck util/validate

@@ -1,15 +1,15 @@
 Contributing
 ============
 
-Here's a quick list of tips for contributing to this project:
+Changes to the registry are pull requests that add or change files in `packages/`. The [README](README.md) describes the file format.
 
-1. We follow the Tests Always Included [Style Guide].
-2. Tests should support any additional functionality.
-3. You should make sure your editor uses [EditorConfig] so you can follow our whitespace rules easily. This is optional, but a convenient way to configure your editor to match our style.
-4. Since this is Bash, please lint with [ShellCheck].
+1. Add a package as `packages/NAME.ini`, or add a release as one new line at the end of its `[versions]` section. Keep the versions in ascending order.
+2. Point every URL at an archive that does not change, such as a GitHub tag archive (`https://github.com/OWNER/REPO/archive/refs/tags/VERSION.tar.gz`), not a branch.
+3. Do not move `downloadUrl` to a release that needs bpm 2; bpm 1.x installs it.
+4. Run `util/validate` and fix what it reports. CI runs it on every pull request.
+5. Follow the [EditorConfig] settings (spaces, LF line endings, a final newline). Lint changes to `util/` with [ShellCheck]; `util/validate` must keep working on Bash 3.2 with only curl.
 
 Thanks for helping out!
 
-[EditorConfig]: http://editorconfig.org/
-[ShellCheck]: http://shellcheck.net/
-[Style Guide]: https://tests-always-included.github.io/style-guide/
+[EditorConfig]: https://editorconfig.org/
+[ShellCheck]: https://www.shellcheck.net/

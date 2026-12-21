@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Checks the package files in packages/. Needs only Bash 3.2+ and, for the
+# download check, curl.
+#
+#     util/validate                  # Check every packages/*.ini
+#     util/validate --offline        # Skip the download check
+#     util/validate packages/is.ini  # Check some files
+#
+# Each file must have:
+#
+# * A [NAME] section, where NAME is the file name without ".ini", with
+#   type, description, license, projectUrl and downloadUrl. type is
+#   "library", "command" or "library,command".
+# * A [versions] section of VERSION=ARCHIVE_URL lines, with valid semantic
+#   versions in ascending order.
+# * Only https URLs. Without --offline, downloadUrl and every version URL
+#   must answer a HEAD request (or a one-byte range request).
+#
+# Returns 0 when everything is valid, 1 otherwise. Each problem is printed
+# as "FILE: message".
+
+cd "${0%/*}/.." || exit 1
+
+offline=false
+
+if [[ "${1-}" == "--offline" ]]; then
+    offline=true
+    shift
+fi
+
+if [[ "$#" -eq 0 ]]; then
+    set -- packages/*.ini
+fi
+
+status=0
+semverRe='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?$'
+
+problem() {
+    echo "$file: $*" >&2
+    status=1
+}
+
+# Compares two numbers that may be too big for Bash arithmetic.
+# Prints -1, 0 or 1.
+compareNumbers() {
+    if [[ "${#1}" -ne "${#2}" ]]; then
+        [[ "${#1}" -lt "${#2}" ]] && echo -1 || echo 1
+    elif [[ "$1" == "$2" ]]; then
+        echo 0
+    elif [[ "$1" < "$2" ]]; then
+        echo -1
+    else
+        echo 1
+    fi
+}
+
+# Compares two valid semantic versions, following semver 2.0.0 section 11.
+# Build metadata is ignored. Prints -1, 0 or 1.
+compareVersions() {
+    local a b aPre bPre i result aParts bParts
+
+    a=${1%%+*}
+    b=${2%%+*}
+    aPre=""
+    bPre=""
+    [[ "$a" == *-* ]] && aPre=${a#*-} && a=${a%%-*}
+    [[ "$b" == *-* ]] && bPre=${b#*-} && b=${b%%-*}
+    IFS=. read -r -a aParts <<< "$a"
+    IFS=. read -r -a bParts <<< "$b"
+
+    for i in 0 1 2; do
+        result=$(compareNumbers "${aParts[i]}" "${bParts[i]}")
+        [[ "$result" == 0 ]] || { echo "$result"; return; }
+    done
+
+    # A version without a prerelease is higher than one with a prerelease.
+    if [[ -z "$aPre" || -z "$bPre" ]]; then
+        if [[ "$aPre" == "$bPre" ]]; then
+            echo 0
+        elif [[ -z "$aPre" ]]; then
+            echo 1
+        else
+            echo -1
+        fi
+
+        return
+    fi
+
+    IFS=. read -r -a aParts <<< "$aPre"
+    IFS=. read -r -a bParts <<< "$bPre"
+    i=0
+
+    while true; do
+        if [[ "$i" -ge "${#aParts[@]}" || "$i" -ge "${#bParts[@]}" ]]; then
+            compareNumbers "${#aParts[@]}" "${#bParts[@]}"
+
+            return
+        fi
+
+        if [[ "${aParts[i]}" =~ ^[0-9]+$ && "${bParts[i]}" =~ ^[0-9]+$ ]]; then
+            result=$(compareNumbers "${aParts[i]}" "${bParts[i]}")
+        elif [[ "${aParts[i]}" =~ ^[0-9]+$ ]]; then
+            result=-1
+        elif [[ "${bParts[i]}" =~ ^[0-9]+$ ]]; then
+            result=1
+        elif [[ "${aParts[i]}" == "${bParts[i]}" ]]; then
+            result=0
+        elif [[ "${aParts[i]}" < "${bParts[i]}" ]]; then
+            result=-1
+        else
+            result=1
+        fi
+
+        [[ "$result" == 0 ]] || { echo "$result"; return; }
+        i=$((i + 1))
+    done
+}
+
+# Succeeds when the URL can be downloaded. Tries a HEAD request, then a
+# one-byte range request, with retries.
+urlResponds() {
+    local try
+
+    for try in 1 2 3; do
+        if curl -fsSL -o /dev/null --max-time 30 -I "$1" || curl -fsSL -o /dev/null --max-time 30 -r 0-0 "$1"; then
+            return 0
+        fi
+
+        sleep "$try"
+    done
+
+    return 1
+}
+
+checkUrl() {
+    if [[ ! "$2" =~ ^https://[^/[:space:]]+/[^[:space:]]*$ ]]; then
+        problem "$1 is not an https URL: $2"
+    elif ! $offline && ! urlResponds "$2"; then
+        problem "$1 can not be downloaded: $2"
+    fi
+}
+
+for file in "$@"; do
+    name=${file##*/}
+    name=${name%.ini}
+    section=""
+    sections=()
+    keys=()
+    values=()
+    versions=()
+    versionUrls=()
+    lineNumber=0
+
+    if [[ ! -f "$file" ]]; then
+        problem "file not found"
+        continue
+    fi
+
+    if [[ ! "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+        problem "the file name must be lowercase letters, numbers, '-' and '_'"
+    fi
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        lineNumber=$((lineNumber + 1))
+        line=${line%$'\r'}
+
+        if [[ "$line" =~ ^[[:space:]]*([#\;].*)?$ ]]; then
+            continue
+        fi
+
+        if [[ "$line" =~ ^\[([^]]*)\][[:space:]]*$ ]]; then
+            section=${BASH_REMATCH[1]}
+
+            for seen in ${sections[@]+"${sections[@]}"}; do
+                [[ "$seen" != "$section" ]] || problem "line $lineNumber: section [$section] appears twice"
+            done
+
+            sections[${#sections[@]}]=$section
+
+            if [[ "$section" != "$name" && "$section" != versions ]]; then
+                problem "line $lineNumber: unexpected section [$section]; the sections are [$name] and [versions]"
+            fi
+
+            continue
+        fi
+
+        if [[ ! "$line" =~ ^([^=]+)=(.*)$ ]]; then
+            problem "line $lineNumber: not KEY=VALUE: $line"
+            continue
+        fi
+
+        key=${BASH_REMATCH[1]}
+        value=${BASH_REMATCH[2]}
+
+        if [[ -z "$section" ]]; then
+            problem "line $lineNumber: $key is not in a section"
+        elif [[ "$section" == versions ]]; then
+            versions[${#versions[@]}]=$key
+            versionUrls[${#versionUrls[@]}]=$value
+        elif [[ "$section" == "$name" ]]; then
+            keys[${#keys[@]}]=$key
+            values[${#values[@]}]=$value
+        fi
+    done < "$file"
+
+    if [[ "${sections[0]-}" != "$name" ]]; then
+        problem "the first section must be [$name], to match the file name"
+    fi
+
+    for required in type description license projectUrl downloadUrl; do
+        value=""
+        found=false
+
+        for i in ${keys[@]+"${!keys[@]}"}; do
+            if [[ "${keys[i]}" == "$required" ]]; then
+                $found && problem "$required is set twice"
+                found=true
+                value=${values[i]}
+            fi
+        done
+
+        if [[ -z "$value" ]]; then
+            problem "[$name] needs $required"
+            continue
+        fi
+
+        case "$required" in
+            type)
+                case "$value" in
+                    library | command | library,command | command,library) ;;
+                    *) problem "type must be library, command or library,command: $value" ;;
+                esac
+                ;;
+
+            projectUrl | downloadUrl)
+                checkUrl "$required" "$value"
+                ;;
+        esac
+    done
+
+    if [[ "${#versions[@]}" -eq 0 ]]; then
+        problem "[versions] needs at least one VERSION=ARCHIVE_URL line"
+    fi
+
+    previous=""
+
+    for i in ${versions[@]+"${!versions[@]}"}; do
+        version=${versions[i]}
+
+        if [[ ! "$version" =~ $semverRe ]]; then
+            problem "[versions] $version is not a semantic version (MAJOR.MINOR.PATCH)"
+            continue
+        fi
+
+        if [[ -n "$previous" && "$(compareVersions "$previous" "$version")" != -1 ]]; then
+            problem "[versions] $version must come before $previous: list versions in ascending order, once each"
+        fi
+
+        previous=$version
+        checkUrl "version $version" "${versionUrls[i]}"
+    done
+done
+
+if [[ "$status" -eq 0 ]]; then
+    echo "All $# package files are valid."
+fi
+
+exit "$status"
