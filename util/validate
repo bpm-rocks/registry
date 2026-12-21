@@ -10,11 +10,15 @@
 #
 # * A [NAME] section, where NAME is the file name without ".ini", with
 #   type, description, license, projectUrl and downloadUrl. type is
-#   "library", "command" or "library,command".
+#   "library", "command" or "library,command". readmeUrl is optional.
 # * A [versions] section of VERSION=ARCHIVE_URL lines, with valid semantic
 #   versions in ascending order.
 # * Only https URLs. Without --offline, downloadUrl and every version URL
 #   must answer a HEAD request (or a one-byte range request).
+# * readmeUrl, when set, is an https URL of the README's Markdown source.
+#   "{version}" in it stands for a version from [versions]; no other "{" or
+#   "}", no user name or password. Without --offline, it must download for
+#   the last version in [versions].
 #
 # Returns 0 when everything is valid, 1 otherwise. Each problem is printed
 # as "FILE: message".
@@ -33,6 +37,7 @@ if [[ "$#" -eq 0 ]]; then
 fi
 
 status=0
+readmeUrlRe='^https://[A-Za-z0-9.-]+(:[0-9]+)?/[^][:space:]"'"'"'<>`\\[]*$'
 semverRe='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?$'
 
 problem() {
@@ -140,6 +145,24 @@ checkUrl() {
     fi
 }
 
+# Checks the readmeUrl template: an https URL, without a user name or
+# characters that need quoting, with no "{" or "}" but in "{version}".
+#
+# $1 - Value of readmeUrl.
+#
+# Returns false, after printing the problem, when it is not valid.
+checkReadmeUrl() {
+    if [[ ! "$1" =~ $readmeUrlRe ]]; then
+        problem "readmeUrl must be an https URL without a user name, spaces, quotes or any of <>[]\`\\: $1"
+    elif [[ "${1//\{version\}/}" == *[{}]* ]]; then
+        problem "readmeUrl may only use the {version} placeholder: $1"
+    else
+        return 0
+    fi
+
+    return 1
+}
+
 for file in "$@"; do
     name=${file##*/}
     name=${name%.ini}
@@ -238,6 +261,20 @@ for file in "$@"; do
         esac
     done
 
+    readmeUrl=""
+
+    for i in ${keys[@]+"${!keys[@]}"}; do
+        if [[ "${keys[i]}" == readmeUrl ]]; then
+            [[ -n "$readmeUrl" ]] && problem "readmeUrl is set twice"
+            readmeUrl=${values[i]}
+            [[ -n "$readmeUrl" ]] || problem "readmeUrl is empty; leave it out instead"
+        fi
+    done
+
+    if [[ -n "$readmeUrl" ]] && ! checkReadmeUrl "$readmeUrl"; then
+        readmeUrl=""
+    fi
+
     if [[ "${#versions[@]}" -eq 0 ]]; then
         problem "[versions] needs at least one VERSION=ARCHIVE_URL line"
     fi
@@ -259,6 +296,15 @@ for file in "$@"; do
         previous=$version
         checkUrl "version $version" "${versionUrls[i]}"
     done
+
+    # The website shows the README of the latest version.
+    if [[ -n "$readmeUrl" && -n "$previous" ]] && ! $offline; then
+        url=${readmeUrl//\{version\}/$previous}
+
+        if ! urlResponds "$url"; then
+            problem "readmeUrl can not be downloaded for $previous: $url"
+        fi
+    fi
 done
 
 if [[ "$status" -eq 0 ]]; then
