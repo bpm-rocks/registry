@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Tests util/validate with the package files in util/test/.
+#
+#     util/test-validate             # All tests
+#     util/test-validate --offline   # Skip the tests that need the network
+#
+# * util/test/valid/*.ini must pass.
+# * util/test/invalid/*.ini must fail, offline.
+# * util/test/invalid-online/*.ini must fail when downloads are checked.
+#
+# An invalid file starts with "# expect: MESSAGE"; util/validate must
+# print MESSAGE.
+#
+# Returns 0 when every test passes, 1 otherwise.
+
+cd "${0%/*}/.." || exit 1
+
+offline=false
+
+if [[ "${1-}" == "--offline" ]]; then
+    offline=true
+fi
+
+status=0
+count=0
+
+# $1 - "pass" or "fail".
+# $2 - Package file.
+# $@ - Options for util/validate.
+check() {
+    local expect file firstLine output result
+
+    expect=$1
+    file=$2
+    shift 2
+    count=$((count + 1))
+    output=$(util/validate "$@" "$file" 2>&1) && result=pass || result=fail
+
+    if [[ "$result" != "$expect" ]]; then
+        echo "FAIL: $file should $expect, but did not:"
+        echo "$output"
+        status=1
+
+        return
+    fi
+
+    if [[ "$expect" == fail ]]; then
+        IFS= read -r firstLine < "$file"
+
+        if [[ "$firstLine" != "# expect: "* ]]; then
+            echo "FAIL: $file needs a \"# expect: MESSAGE\" first line"
+            status=1
+        elif [[ "$output" != *"$file: ${firstLine#\# expect: }"* ]]; then
+            echo "FAIL: $file should report \"${firstLine#\# expect: }\", but reported:"
+            echo "$output"
+            status=1
+        fi
+    fi
+}
+
+for file in util/test/valid/*.ini; do
+    if $offline; then
+        check pass "$file" --offline
+    else
+        check pass "$file"
+    fi
+done
+
+for file in util/test/invalid/*.ini; do
+    check fail "$file" --offline
+done
+
+if ! $offline; then
+    for file in util/test/invalid-online/*.ini; do
+        check fail "$file"
+    done
+fi
+
+if [[ "$status" -eq 0 ]]; then
+    echo "All $count tests passed."
+fi
+
+exit "$status"

@@ -9,12 +9,15 @@
 # Each file must have:
 #
 # * A [NAME] section, where NAME is the file name without ".ini", with
-#   type, description, license, projectUrl and downloadUrl. type is
-#   "library", "command" or "library,command". readmeUrl is optional.
+#   type, description, license and projectUrl. type is "library", "command"
+#   or "library,command". readmeUrl and downloadUrl are optional.
 # * A [versions] section of VERSION=ARCHIVE_URL lines, with valid semantic
-#   versions in ascending order.
-# * Only https URLs. Without --offline, downloadUrl and every version URL
-#   must answer a HEAD request (or a one-byte range request).
+#   versions in ascending order. bpm 2 installs from [versions]; it only
+#   reads downloadUrl when there is no [versions] section, so a file needs
+#   at least one version or a downloadUrl.
+# * Only https URLs, without a user name or password. Without --offline,
+#   downloadUrl and every version URL must answer a HEAD request (or a
+#   one-byte range request).
 # * readmeUrl, when set, is an https URL of the README's Markdown source.
 #   "{version}" in it stands for a version from [versions]; no other "{" or
 #   "}", no user name or password. Without --offline, it must download for
@@ -140,6 +143,8 @@ urlResponds() {
 checkUrl() {
     if [[ ! "$2" =~ ^https://[^/[:space:]]+/[^[:space:]]*$ ]]; then
         problem "$1 is not an https URL: $2"
+    elif [[ "$2" =~ ^https://[^/]*@ ]]; then
+        problem "$1 must not have a user name or password: $2"
     elif ! $offline && ! urlResponds "$2"; then
         problem "$1 can not be downloaded: $2"
     fi
@@ -230,7 +235,7 @@ for file in "$@"; do
         problem "the first section must be [$name], to match the file name"
     fi
 
-    for required in type description license projectUrl downloadUrl; do
+    for required in type description license projectUrl; do
         value=""
         found=false
 
@@ -255,10 +260,25 @@ for file in "$@"; do
                 esac
                 ;;
 
-            projectUrl | downloadUrl)
+            projectUrl)
                 checkUrl "$required" "$value"
                 ;;
         esac
+    done
+
+    downloadUrl=""
+
+    for i in ${keys[@]+"${!keys[@]}"}; do
+        if [[ "${keys[i]}" == downloadUrl ]]; then
+            [[ -n "$downloadUrl" ]] && problem "downloadUrl is set twice"
+            downloadUrl=${values[i]}
+
+            if [[ -z "$downloadUrl" ]]; then
+                problem "downloadUrl is empty; leave it out instead"
+            else
+                checkUrl downloadUrl "$downloadUrl"
+            fi
+        fi
     done
 
     readmeUrl=""
@@ -275,8 +295,8 @@ for file in "$@"; do
         readmeUrl=""
     fi
 
-    if [[ "${#versions[@]}" -eq 0 ]]; then
-        problem "[versions] needs at least one VERSION=ARCHIVE_URL line"
+    if [[ "${#versions[@]}" -eq 0 && -z "$downloadUrl" ]]; then
+        problem "[versions] needs at least one VERSION=ARCHIVE_URL line (or, without versions, set downloadUrl)"
     fi
 
     previous=""

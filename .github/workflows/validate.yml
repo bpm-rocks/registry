@@ -22,9 +22,13 @@ jobs:
       - name: Check the package files
         run: util/validate --offline
 
-      # Every downloadUrl and [versions] URL must download. This depends on
-      # the network, so on pull requests from forks a failure is only
-      # reported, not fatal; it is checked again after merging.
+      - name: Test util/validate
+        run: util/test-validate --offline
+
+      # Every [versions] URL, and downloadUrl where it is set, must
+      # download. This depends on the network, so on pull requests from
+      # forks a failure is only reported, not fatal; it is checked again
+      # after merging.
       - name: Check that the archives download
         continue-on-error: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: util/validate
@@ -32,4 +36,4 @@ jobs:
       - name: ShellCheck
         run: |
           shellcheck --version
-          shellcheck util/validate
+          shellcheck util/validate util/test-validate
