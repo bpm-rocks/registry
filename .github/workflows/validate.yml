@@ -26,7 +26,8 @@ jobs:
         run: util/test-validate --offline
 
       # Every [versions] URL, and downloadUrl where it is set, must
-      # download. This depends on the network, so on pull requests from
+      # download, and the last version must have a bpm.ini or the file here
+      # must have include or [install] instead. This depends on the network, so on pull requests from
       # forks a failure is only reported, not fatal; it is checked again
       # after merging.
       - name: Check that the archives download

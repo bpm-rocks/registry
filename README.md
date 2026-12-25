@@ -7,7 +7,7 @@ The list of packages that [`bpm`] installs by name. `bpm install is` reads `pack
 Package files
 -------------
 
-Each package is one file, `packages/NAME.ini`, where `NAME` is the name used with `bpm install` (lowercase letters, numbers, `-` and `_`):
+Each package is one file, `packages/NAME.ini`, where `NAME` is the name used with `bpm install` (lowercase letters, numbers, `-` and `_`, but not `install` or `versions`):
 
     [is]
     type=library
@@ -31,6 +31,7 @@ The `[NAME]` section, named like the file, describes the package:
 | `projectUrl`  | The project's home page (https)                                                           |
 | `readmeUrl`   | Optional. The README's Markdown source (https); see below                                 |
 | `downloadUrl` | Optional. The archive to install when there is no `[versions]` section (https); see below |
+| `include`     | Only for a library without `bpm.ini`. The file to load; see below                         |
 
 The `[versions]` section lists every release as `VERSION=ARCHIVE_URL`, one line per version, in ascending order. Versions are [semantic versions](https://semver.org/) (`1.2.3`, no `v`). Archives are `.tar.gz`, `.tar.bz2`, `.tar` or `.zip` files; for GitHub use the tag archive, `https://github.com/OWNER/REPO/archive/refs/tags/VERSION.tar.gz`, which does not change after the release.
 
@@ -56,15 +57,40 @@ Write `v{version}` when the tags start with a `v`. The URL must be https, withou
 Leave it out and list releases in `[versions]` instead. bpm 2 only reads `downloadUrl` when a package has no `[versions]` section, and then installs it for any version range (with a warning unless the range is `*`). bpm 1.x always installed `downloadUrl`, but the registry no longer supports bpm 1.x, and none of the packages here set it. A package file needs at least one version in `[versions]`, or a `downloadUrl`.
 
 
+### Packages without `bpm.ini`
+
+bpm reads what to load and which programs to install from the `bpm.ini` in the package's archive. For a project that has none, put `include` and `[install]` here, as they would be in `bpm.ini`:
+
+    [sample]
+    type=library,command
+    description=A sample package that has no bpm.ini.
+    license=MIT
+    projectUrl=https://github.com/you/sample
+    include=lib/sample.sh
+
+    [versions]
+    1.0.0=https://github.com/you/sample/archive/refs/tags/1.0.0.tar.gz
+
+    [install]
+    sample=bin/sample
+
+* `include=FILE` in the `[NAME]` section is the file that `bpm::include` loads. A library needs it.
+* `[install]` lists programs as `NAME=FILE`: the command `NAME` (lowercase) runs `FILE`. A command needs it. `FILE` must be executable in the archive.
+
+Files are relative to the package and must stay inside it. The information is for every version in `[versions]`, so leave out versions where these files don't exist. A version whose archive has a `bpm.ini` uses only that file. There is no way to list dependencies here; a package that needs other packages must have its own `bpm.ini`.
+
+bpm 2.4.0 and newer read this. Older versions ignore it: they install the package's files with a warning, without the command, and `bpm::include` doesn't find the library.
+
+
 Adding a package or a version
 -----------------------------
 
 Open a pull request that changes `packages/`:
 
-* **New package:** add `packages/NAME.ini` with both sections, and a `readmeUrl` so the website shows the README. Do not add a `downloadUrl`; `[versions]` is what bpm 2 installs. The name must not be taken yet, and the archive must contain a `bpm.ini` so bpm can load it (see the [bpm README](https://github.com/bpm-rocks/bpm#readme)).
+* **New package:** add `packages/NAME.ini` with both sections, and a `readmeUrl` so the website shows the README. Do not add a `downloadUrl`; `[versions]` is what bpm 2 installs. The name must not be taken yet, and the archive should contain a `bpm.ini` so bpm can load it (see the [bpm README](https://github.com/bpm-rocks/bpm#readme)). When it does not, add [`include` or `[install]`](#packages-without-bpmini).
 * **New version:** tag the release in your project, then add one line at the end of `[versions]`.
 
-CI runs `util/validate`, which checks every file: the section name matches the file name, the required keys are present, `type` is valid, there is a version or a `downloadUrl`, URLs use https without a user name or password, `readmeUrl` is valid, versions are valid and ascending, every archive downloads and `readmeUrl` downloads for the last version. Run it yourself before opening the pull request (Bash and curl are all it needs):
+CI runs `util/validate`, which checks every file: the section name matches the file name, the required keys are present, `type` is valid, there is a version or a `downloadUrl`, URLs use https without a user name or password, `readmeUrl` is valid, versions are valid and ascending, every archive downloads and `readmeUrl` downloads for the last version. It also lists the last version's archive: without a `bpm.ini` in it, the package needs `include` or `[install]`, with files that are in the archive. Run it yourself before opening the pull request (it needs Bash, curl, tar and, for `.zip` archives, unzip):
 
     util/validate             # Everything, including downloads
     util/validate --offline   # Skip the download checks
