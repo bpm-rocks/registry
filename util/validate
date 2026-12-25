@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the package files in packages/. Needs only Bash 3.2+ and, for the
-# download check, curl.
+# download checks, curl, tar and, for .zip archives, unzip.
 #
 #     util/validate                  # Check every packages/*.ini
 #     util/validate --offline        # Skip the download check
@@ -22,6 +22,13 @@
 #   "{version}" in it stands for a version from [versions]; no other "{" or
 #   "}", no user name or password. Without --offline, it must download for
 #   the last version in [versions].
+# * include, in [NAME], and the [install] section, when set, are for packages
+#   whose archives have no bpm.ini. They mean the same as in bpm.ini: include
+#   and the FILE of each NAME=FILE line are files in the package, without
+#   "..", and each NAME is a command name in lowercase. Without --offline, the
+#   archive of the last version is downloaded and listed, not unpacked. When
+#   it has no bpm.ini, a library needs include, a command needs [install] and
+#   the files they name must be in the archive, executable for [install].
 #
 # Returns 0 when everything is valid, 1 otherwise. Each problem is printed
 # as "FILE: message".
@@ -40,6 +47,7 @@ if [[ "$#" -eq 0 ]]; then
 fi
 
 status=0
+packagePathRe='^[A-Za-z0-9_.+@-]+(/[A-Za-z0-9_.+@-]+)*$'
 readmeUrlRe='^https://[A-Za-z0-9.-]+(:[0-9]+)?/[^][:space:]"'"'"'<>`\\[]*$'
 semverRe='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?$'
 
@@ -140,6 +148,12 @@ urlResponds() {
     return 1
 }
 
+# Checks an archive URL or home page.
+#
+# $1 - Name for the messages.
+# $2 - URL.
+#
+# Returns false, after printing the problem, when it is not valid.
 checkUrl() {
     if [[ ! "$2" =~ ^https://[^/[:space:]]+/[^[:space:]]*$ ]]; then
         problem "$1 is not an https URL: $2"
@@ -147,7 +161,122 @@ checkUrl() {
         problem "$1 must not have a user name or password: $2"
     elif ! $offline && ! urlResponds "$2"; then
         problem "$1 can not be downloaded: $2"
+    else
+        return 0
     fi
+
+    return 1
+}
+
+# Checks the path of a file in a package. bpm also refuses paths that leave
+# the package.
+#
+# $1 - Name for the messages.
+# $2 - Path.
+checkPackagePath() {
+    if [[ ! "$2" =~ $packagePathRe || "/$2/" == */../* || "/$2/" == */./* ]]; then
+        problem "$1 must be a file in the package, such as bin/tool, with only letters, numbers and _.+@-/: $2"
+    fi
+}
+
+# Checks that a file is in the archive as a regular file, not a link.
+#
+# $1 - Name for the messages.
+# $2 - Path in the package.
+# $3 - "executable" when it must be. Optional.
+#
+# Uses archiveDetails and archiveRoot from checkArchive.
+checkArchiveFile() {
+    local line
+
+    # The lines start with the permissions and end with the name.
+    while IFS= read -r line; do
+        if [[ "$line" == -*" $archiveRoot$2" || "$line" == -*" ./$archiveRoot$2" ]]; then
+            if [[ "${3-}" == executable && "${line:3:1}" != [xs] ]]; then
+                problem "$1 is not executable in the archive of the last version: $2"
+            fi
+
+            return
+        fi
+    done <<< "$archiveDetails"
+
+    problem "$1 is not a file in the archive of the last version: $2"
+}
+
+# Checks that bpm can use the package in an archive: it has a bpm.ini, or the
+# package file has what bpm needs instead. The archive is only listed.
+#
+# $1 - URL. It must be valid.
+#
+# Uses the variables of the package file that is being checked.
+checkArchive() {
+    local archive archiveDetails archiveRoot entry i names option root
+
+    archive=$(mktemp "${TMPDIR:-/tmp}/bpm-validate.XXXXXX") || exit 1
+    names=""
+    archiveDetails=""
+
+    if curl -fsSL --retry 2 --max-time 300 -o "$archive" "$1"; then
+        for option in "" z j; do
+            if names=$(tar "t${option}f" "$archive" 2> /dev/null) && [[ -n "$names" ]]; then
+                archiveDetails=$(tar "tv${option}f" "$archive" 2> /dev/null)
+                break
+            fi
+
+            names=""
+        done
+
+        if [[ -z "$names" ]]; then
+            names=$(unzip -Z1 "$archive" 2> /dev/null)
+            archiveDetails=$(unzip -Z "$archive" 2> /dev/null)
+        fi
+    fi
+
+    rm -f "$archive"
+
+    if [[ -z "$names" ]]; then
+        problem "the archive can not be listed: $1"
+
+        return
+    fi
+
+    # Like bpm, look in the folder that everything is in, if there is one.
+    archiveRoot=""
+
+    while IFS= read -r entry; do
+        entry=${entry#./}
+        [[ -n "$entry" ]] || continue
+        root=${entry%%/*}/
+
+        if [[ "$entry" != */* || ( -n "$archiveRoot" && "$archiveRoot" != "$root" ) ]]; then
+            archiveRoot=""
+            break
+        fi
+
+        archiveRoot=$root
+    done <<< "$names"
+
+    case $'\n'"$names"$'\n' in
+        *$'\n'"${archiveRoot}bpm.ini"$'\n'* | *$'\n./'"${archiveRoot}bpm.ini"$'\n'*)
+            return
+            ;;
+    esac
+
+    if [[ "$type" == *library* && -z "$include" ]]; then
+        problem "the last version has no bpm.ini, so [$name] needs include=FILE for a library"
+    fi
+
+    if [[ "$type" == *command* && "${#programs[@]}" -eq 0 ]]; then
+        problem "the last version has no bpm.ini, so a command needs an [install] section with NAME=FILE"
+    fi
+
+    if [[ -n "$include" ]]; then
+        checkArchiveFile include "$include"
+    fi
+
+    for i in ${programs[@]+"${!programs[@]}"}; do
+        checkArchiveFile "[install] ${programs[i]}" "${programFiles[i]}" executable
+    done
 }
 
 # Checks the readmeUrl template: an https URL, without a user name or
@@ -177,6 +306,9 @@ for file in "$@"; do
     values=()
     versions=()
     versionUrls=()
+    programs=()
+    programFiles=()
+    type=""
     lineNumber=0
 
     if [[ ! -f "$file" ]]; then
@@ -186,6 +318,8 @@ for file in "$@"; do
 
     if [[ ! "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
         problem "the file name must be lowercase letters, numbers, '-' and '_'"
+    elif [[ "$name" == install || "$name" == versions ]]; then
+        problem "a package can not be named $name, because [$name] has another meaning"
     fi
 
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -205,8 +339,8 @@ for file in "$@"; do
 
             sections[${#sections[@]}]=$section
 
-            if [[ "$section" != "$name" && "$section" != versions ]]; then
-                problem "line $lineNumber: unexpected section [$section]; the sections are [$name] and [versions]"
+            if [[ "$section" != "$name" && "$section" != versions && "$section" != install ]]; then
+                problem "line $lineNumber: unexpected section [$section]; the sections are [$name], [versions] and [install]"
             fi
 
             continue
@@ -225,6 +359,13 @@ for file in "$@"; do
         elif [[ "$section" == versions ]]; then
             versions[${#versions[@]}]=$key
             versionUrls[${#versionUrls[@]}]=$value
+        elif [[ "$section" == install ]]; then
+            for seen in ${programs[@]+"${programs[@]}"}; do
+                [[ "$seen" != "$key" ]] || problem "[install] $key is set twice"
+            done
+
+            programs[${#programs[@]}]=$key
+            programFiles[${#programFiles[@]}]=$value
         elif [[ "$section" == "$name" ]]; then
             keys[${#keys[@]}]=$key
             values[${#values[@]}]=$value
@@ -254,6 +395,8 @@ for file in "$@"; do
 
         case "$required" in
             type)
+                type=$value
+
                 case "$value" in
                     library | command | library,command | command,library) ;;
                     *) problem "type must be library, command or library,command: $value" ;;
@@ -266,6 +409,7 @@ for file in "$@"; do
         esac
     done
 
+    archiveUrl=""
     downloadUrl=""
 
     for i in ${keys[@]+"${!keys[@]}"}; do
@@ -275,8 +419,8 @@ for file in "$@"; do
 
             if [[ -z "$downloadUrl" ]]; then
                 problem "downloadUrl is empty; leave it out instead"
-            else
-                checkUrl downloadUrl "$downloadUrl"
+            elif checkUrl downloadUrl "$downloadUrl"; then
+                archiveUrl=$downloadUrl
             fi
         fi
     done
@@ -294,6 +438,29 @@ for file in "$@"; do
     if [[ -n "$readmeUrl" ]] && ! checkReadmeUrl "$readmeUrl"; then
         readmeUrl=""
     fi
+
+    include=""
+
+    for i in ${keys[@]+"${!keys[@]}"}; do
+        if [[ "${keys[i]}" == include ]]; then
+            [[ -n "$include" ]] && problem "include is set twice"
+            include=${values[i]}
+
+            if [[ -z "$include" ]]; then
+                problem "include is empty; leave it out instead"
+            else
+                checkPackagePath include "$include"
+            fi
+        fi
+    done
+
+    for i in ${programs[@]+"${!programs[@]}"}; do
+        if [[ ! "${programs[i]}" =~ ^[a-z0-9_+@][a-z0-9._+@-]*$ ]]; then
+            problem "[install] ${programs[i]} is not a command name: use lowercase letters, numbers and ._+@-, not starting with . or -"
+        fi
+
+        checkPackagePath "[install] ${programs[i]}" "${programFiles[i]}"
+    done
 
     if [[ "${#versions[@]}" -eq 0 && -z "$downloadUrl" ]]; then
         problem "[versions] needs at least one VERSION=ARCHIVE_URL line (or, without versions, set downloadUrl)"
@@ -314,8 +481,17 @@ for file in "$@"; do
         fi
 
         previous=$version
-        checkUrl "version $version" "${versionUrls[i]}"
+        archiveUrl=""
+
+        if checkUrl "version $version" "${versionUrls[i]}"; then
+            archiveUrl=${versionUrls[i]}
+        fi
     done
+
+    # What bpm installs by default.
+    if [[ -n "$archiveUrl" ]] && ! $offline; then
+        checkArchive "$archiveUrl"
+    fi
 
     # The website shows the README of the latest version.
     if [[ -n "$readmeUrl" && -n "$previous" ]] && ! $offline; then
