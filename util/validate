@@ -29,6 +29,8 @@
 #   archive of the last version is downloaded and listed, not unpacked. When
 #   it has no bpm.ini, a library needs include, a command needs [install] and
 #   the files they name must be in the archive, executable for [install].
+# * seeAlso, in [NAME], is optional prose shown on the website: how the
+#   package compares to alternatives. When set it must not be empty.
 #
 # Returns 0 when everything is valid, 1 otherwise. Each problem is printed
 # as "FILE: message".
@@ -438,6 +440,16 @@ for file in "$@"; do
     if [[ -n "$readmeUrl" ]] && ! checkReadmeUrl "$readmeUrl"; then
         readmeUrl=""
     fi
+
+    seeAlso=""
+
+    for i in ${keys[@]+"${!keys[@]}"}; do
+        if [[ "${keys[i]}" == seeAlso ]]; then
+            [[ -n "$seeAlso" ]] && problem "seeAlso is set twice"
+            seeAlso=${values[i]}
+            [[ -n "$seeAlso" ]] || problem "seeAlso is empty; leave it out instead"
+        fi
+    done
 
     include=""
 

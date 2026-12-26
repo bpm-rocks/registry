@@ -32,6 +32,7 @@ The `[NAME]` section, named like the file, describes the package:
 | `readmeUrl`   | Optional. The README's Markdown source (https); see below                                 |
 | `downloadUrl` | Optional. The archive to install when there is no `[versions]` section (https); see below |
 | `include`     | Only for a library without `bpm.ini`. The file to load; see below                         |
+| `seeAlso`     | Optional. One line of prose comparing the package to alternatives; see below              |
 
 The `[versions]` section lists every release as `VERSION=ARCHIVE_URL`, one line per version, in ascending order. Versions are [semantic versions](https://semver.org/) (`1.2.3`, no `v`). Archives are `.tar.gz`, `.tar.bz2`, `.tar` or `.zip` files; for GitHub use the tag archive, `https://github.com/OWNER/REPO/archive/refs/tags/VERSION.tar.gz`, which does not change after the release.
 
@@ -80,6 +81,11 @@ bpm reads what to load and which programs to install from the `bpm.ini` in the p
 Files are relative to the package and must stay inside it. The information is for every version in `[versions]`, so leave out versions where these files don't exist. A version whose archive has a `bpm.ini` uses only that file. There is no way to list dependencies here; a package that needs other packages must have its own `bpm.ini`.
 
 bpm 2.4.0 and newer read this. Older versions ignore it: they install the package's files with a warning, without the command, and `bpm::include` doesn't find the library.
+
+
+### `seeAlso`
+
+Optional. One line of prose, shown on the [website](https://bpm-rocks.github.io/), that places the package among its alternatives, so someone choosing a package can see the trade-offs. Keep it neutral and factual: describe what each option is better or worse at, including other packages in this registry, and do not favour any owner. Only `` `backticks` `` are rendered, as inline code, the same as `description`. bpm itself ignores this field.
 
 
 Adding a package or a version
